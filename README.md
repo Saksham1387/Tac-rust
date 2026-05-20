@@ -1,6 +1,6 @@
 # Tac-Rust
 
-[Tac-Rust gameplay screenshot](./platform-ss.png)
+![Tac-Rust gameplay screenshot](./platform-ss.png)
 
 Tac-Rust is a tic-tac-toe game written in Rust, with a frontend for playing live games and a backend built around fast game-state updates.
 
