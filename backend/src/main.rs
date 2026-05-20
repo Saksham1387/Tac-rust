@@ -10,7 +10,6 @@ use db::DB;
 use futures_util::lock::Mutex;
 
 use crate::{
-    redis::RedisCl,
     room_manager::RoomManager,
     routes::{
         create_game, create_user, get_game_detail, get_game_history, get_user_stats,
@@ -23,7 +22,6 @@ pub mod config;
 pub mod game_manager;
 pub mod google_oauth;
 pub mod middleware;
-pub mod redis;
 pub mod room_manager;
 pub mod routes;
 pub mod ws_handler;
@@ -32,8 +30,7 @@ pub mod ws_handler;
 async fn main() -> Result<()> {
     dotenvy::dotenv().ok();
     let db_client = DB::new().await?;
-    let redis_client = RedisCl::new().await?;
-    let room_manager = Arc::new(Mutex::new(RoomManager::new(redis_client.clone())));
+    let room_manager = Arc::new(Mutex::new(RoomManager::new(db_client.clone())));
 
     HttpServer::new(move || {
         let cors = Cors::default()
@@ -68,7 +65,6 @@ async fn main() -> Result<()> {
             .app_data(web::Data::new(db_client.clone()))
             .app_data(web::Data::new(crate::google_oauth::AppState::init()))
             .app_data(web::Data::new(room_manager.clone()))
-            .app_data(web::Data::new(redis_client.clone()))
     })
     .bind(("127.0.0.1", 8080))?
     .run()

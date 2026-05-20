@@ -165,7 +165,106 @@ struct FullStatsRow {
     longest_streak: i32,
 }
 
+pub enum PersistedMoveOutcome {
+    InProgress,
+    Won,
+    Draw,
+}
+
+#[derive(FromRow)]
+struct PersistedGameMoveRow {
+    id: Uuid,
+    player_x_id: Uuid,
+    player_o_id: Option<Uuid>,
+    moves_count: i32,
+}
+
 impl DB {
+    pub async fn record_game_move(
+        &self,
+        game_code: &str,
+        position: i32,
+        outcome: PersistedMoveOutcome,
+    ) -> Result<()> {
+        let mut tx = self.client.begin().await?;
+
+        let game: PersistedGameMoveRow = sqlx::query_as(
+            "SELECT id, player_x_id, player_o_id, moves_count
+             FROM games WHERE game_code = $1 FOR UPDATE",
+        )
+        .bind(game_code)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| {
+            anyhow::anyhow!("no game found for game_code {game_code} when recording move")
+        })?;
+
+        let player_o_id = game
+            .player_o_id
+            .ok_or_else(|| anyhow::anyhow!("game {game_code} has no player_o yet"))?;
+
+        let move_no = game.moves_count;
+        let (player_uuid, symbol) = if move_no % 2 == 0 {
+            (game.player_x_id, "X")
+        } else {
+            (player_o_id, "O")
+        };
+
+        sqlx::query(
+            "INSERT INTO moves (game_id, player_id, position, symbol, move_no)
+             VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(game.id)
+        .bind(player_uuid)
+        .bind(position)
+        .bind(symbol)
+        .bind(move_no)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query("UPDATE games SET moves_count = moves_count + 1 WHERE id = $1")
+            .bind(game.id)
+            .execute(&mut *tx)
+            .await?;
+
+        match outcome {
+            PersistedMoveOutcome::Won => {
+                let winner_symbol = if move_no % 2 == 0 { "X" } else { "O" };
+                sqlx::query(
+                    "UPDATE games
+                     SET status = 'completed', winner = $1, ended_at = NOW()
+                     WHERE id = $2",
+                )
+                .bind(winner_symbol)
+                .bind(game.id)
+                .execute(&mut *tx)
+                .await?;
+
+                update_user_stats_in_tx(
+                    &mut tx,
+                    game.player_x_id,
+                    player_o_id,
+                    Some(winner_symbol),
+                )
+                .await?;
+            }
+            PersistedMoveOutcome::Draw => {
+                sqlx::query(
+                    "UPDATE games SET status = 'completed', ended_at = NOW() WHERE id = $1",
+                )
+                .bind(game.id)
+                .execute(&mut *tx)
+                .await?;
+
+                update_user_stats_in_tx(&mut tx, game.player_x_id, player_o_id, None).await?;
+            }
+            PersistedMoveOutcome::InProgress => {}
+        }
+
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub async fn get_game_history(
         &self,
         requesting_user_id: &str,
@@ -397,4 +496,51 @@ impl DB {
             },
         })
     }
+}
+
+async fn update_user_stats_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    player_x_id: Uuid,
+    player_o_id: Uuid,
+    winner_symbol: Option<&str>,
+) -> Result<()> {
+    let (x_wins, o_wins, x_draws, o_draws) = match winner_symbol {
+        Some("X") => (1i32, 0i32, 0i32, 0i32),
+        Some("O") => (0i32, 1i32, 0i32, 0i32),
+        _ => (0i32, 0i32, 1i32, 1i32),
+    };
+
+    let x_losses = if winner_symbol == Some("O") {
+        1i32
+    } else {
+        0i32
+    };
+    let o_losses = if winner_symbol == Some("X") {
+        1i32
+    } else {
+        0i32
+    };
+
+    for (uid, wins, losses, draws) in [
+        (player_x_id, x_wins, x_losses, x_draws),
+        (player_o_id, o_wins, o_losses, o_draws),
+    ] {
+        sqlx::query(
+            "INSERT INTO user_stats (user_id, games_played, games_won, games_lost, games_drawn)
+             VALUES ($1, 1, $2, $3, $4)
+             ON CONFLICT (user_id) DO UPDATE SET
+               games_played  = user_stats.games_played  + 1,
+               games_won     = user_stats.games_won     + EXCLUDED.games_won,
+               games_lost    = user_stats.games_lost    + EXCLUDED.games_lost,
+               games_drawn   = user_stats.games_drawn   + EXCLUDED.games_drawn",
+        )
+        .bind(uid)
+        .bind(wins)
+        .bind(losses)
+        .bind(draws)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    Ok(())
 }

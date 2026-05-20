@@ -1,7 +1,5 @@
-use crate::{
-    game_manager::{Game, GameEvent},
-    redis::RedisCl,
-};
+use crate::game_manager::{Game, GameEvent, GameStatus};
+use db::{DB, models::game::PersistedMoveOutcome};
 use snowflake::ProcessUniqueId;
 use std::collections::{HashMap, HashSet};
 use tokio::sync::mpsc::Sender;
@@ -14,7 +12,7 @@ pub struct RoomManager {
     pub users: HashMap<ProcessUniqueId, User>,
     pub subscriptions: HashMap<String, HashSet<ProcessUniqueId>>,
     pub games: HashMap<String, Game>,
-    pub redis: RedisCl,
+    pub db: DB,
 }
 
 pub enum JoinOutcome {
@@ -25,39 +23,53 @@ pub enum JoinOutcome {
 }
 
 impl RoomManager {
-    pub fn new(redis: RedisCl) -> Self {
+    pub fn new(db: DB) -> Self {
         Self {
             subscriptions: HashMap::new(),
             users: HashMap::new(),
             games: HashMap::new(),
-            redis,
+            db,
         }
     }
 
     pub async fn make_move(&mut self, game_code: &str, player: ProcessUniqueId, position: usize) {
-        let Some(game) = self.games.get_mut(game_code) else {
+        let Some((payload, outcome)) =
+            self.apply_move_and_build_payload(game_code, player, position)
+        else {
             return;
         };
-        if !game.make_move(player, position) {
-            return;
-        }
 
-        let event = GameEvent::after_move(game);
-        let payload = serde_json::to_string(&event).unwrap();
-
-        let move_event = serde_json::json!({
-            "type": "move_made",
-            "game_code": game_code,
-            "player_id": player.to_string(),
-            "position": position,
-            "event": payload,
-        });
-
-        if let Err(e) = self.redis.enqueue("events:moves", &move_event).await {
-            eprintln!("[RoomManager] Failed to enqueue move event: {e}");
+        if let Err(e) = self
+            .db
+            .record_game_move(game_code, position as i32, outcome)
+            .await
+        {
+            eprintln!("[RoomManager] Failed to persist move for game {game_code}: {e}");
         }
 
         self.broadcast(game_code.to_string(), payload).await;
+    }
+
+    fn apply_move_and_build_payload(
+        &mut self,
+        game_code: &str,
+        player: ProcessUniqueId,
+        position: usize,
+    ) -> Option<(String, PersistedMoveOutcome)> {
+        let game = self.games.get_mut(game_code)?;
+        if !game.make_move(player, position) {
+            return None;
+        }
+
+        let outcome = match game.status {
+            GameStatus::Won(_) => PersistedMoveOutcome::Won,
+            GameStatus::Draw => PersistedMoveOutcome::Draw,
+            _ => PersistedMoveOutcome::InProgress,
+        };
+        let event = GameEvent::after_move(game);
+        let payload = serde_json::to_string(&event).unwrap();
+
+        Some((payload, outcome))
     }
 
     pub async fn join_spectator(
@@ -88,15 +100,6 @@ impl RoomManager {
             let event = GameEvent::started(&game);
             self.games.insert(game_code.clone(), game);
             let payload = serde_json::to_string(&event).unwrap();
-
-            let game_event = serde_json::json!({
-                "type": "game_started",
-                "game_code": game_code,
-                "event": payload,
-            });
-            if let Err(e) = self.redis.enqueue("events:games", &game_event).await {
-                eprintln!("[RoomManager] Failed to enqueue game started event: {e}");
-            }
 
             self.broadcast(game_code, payload).await;
             JoinOutcome::Started

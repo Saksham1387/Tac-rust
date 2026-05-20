@@ -1,7 +1,7 @@
+use crate::DB;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
-use crate::DB;
 
 #[derive(Serialize, Deserialize)]
 pub struct CreateUserRequest {

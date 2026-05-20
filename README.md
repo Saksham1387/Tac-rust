@@ -4,12 +4,12 @@
 
 Tac-Rust is a tic-tac-toe game written in Rust, with a frontend for playing live games and a backend built around fast game-state updates.
 
-The backend uses a queue-oriented architecture for player moves so game actions can be accepted quickly and processed reliably. This keeps the gameplay path lightweight while still supporting persistent records and asynchronous processing.
+The backend handles gameplay events directly and persists moves, game results, stats, and history to PostgreSQL as part of the live game flow.
 
 ## Features
 
 - Real-time tic-tac-toe gameplay
-- Fast move handling through a queue-based architecture
+- Direct backend move persistence
 - Spectator support for watching active games
 - Game history for reviewing previous matches
 - User stats and persisted game records
@@ -19,5 +19,4 @@ The backend uses a queue-oriented architecture for player moves so game actions 
 
 - `backend/` - HTTP API, WebSocket handling, authentication, game routes
 - `db/` - database models and migrations
-- `db-processor/` - queued game processing and persistence worker
 - `frontend/` - Next.js frontend client
